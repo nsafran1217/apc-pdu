@@ -11,6 +11,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .snmp import snmp_get, snmp_set
 from .const import DOMAIN, DEFAULT_PROFILE
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,19 +25,23 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry, asyn
     # Fall back to default profile's base_oid for pre-profile config entries
     base_oid = data.get("base_oid", DEFAULT_PROFILE["base_oid"])
     
+    # Grab the shared coordinator created by sensor.py — used as a availability gate
+    # so switches skip polling when the PDU is unreachable
+    coordinator = hass.data.get(DOMAIN, {}).get(config_entry.entry_id)
+    
     _LOGGER.info("Setting up %d outlet switches for PDU %s (base OID: %s)", outlet_count, host, base_oid,)
     
     entities = []
     for outlet in range(1, outlet_count + 1):
         outlet_name = outlet_names.get(str(outlet), f"Outlet {outlet}")
-        entities.append(APCPDUSwitch(hass, host, community, outlet, outlet_name, device_info, base_oid))
+        entities.append(APCPDUSwitch(hass, host, community, outlet, outlet_name, device_info, base_oid, coordinator))
     
     async_add_entities(entities)
 
 class APCPDUSwitch(SwitchEntity):
     _attr_should_poll = True
 
-    def __init__(self, hass: HomeAssistant, host: str, community: str, outlet: int, outlet_name: str, device_info: dict, base_oid: str,) -> None:
+    def __init__(self, hass: HomeAssistant, host: str, community: str, outlet: int, outlet_name: str, device_info: dict, base_oid: str, coordinator: DataUpdateCoordinator,) -> None:
         self._hass = hass
         self._host = host
         self._community = community
@@ -44,6 +49,7 @@ class APCPDUSwitch(SwitchEntity):
         self._outlet_name = outlet_name
         self._device_info = device_info
         self._base_oid = base_oid
+        self._coordinator = coordinator
         self._state = None
         self._available = True
 
@@ -96,6 +102,12 @@ class APCPDUSwitch(SwitchEntity):
 
     async def async_update(self) -> None:
         """Fetch new state data for this switch."""
+        # Skip polling if the coordinator's availability check already failed —
+        # avoids outlet polls when the PDU is powered off
+        if self._coordinator is not None and not self._coordinator.device_available:
+            self._available = False
+            return
+
         oid = f"{self._base_oid}.{self._outlet}"
         try:
             result = await self._hass.async_add_executor_job(

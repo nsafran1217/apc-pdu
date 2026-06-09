@@ -49,6 +49,9 @@ async def async_setup_entry(
     # Fetch initial data
     await coordinator.async_config_entry_first_refresh()
     
+    # Store coordinator in hass.data so switches can use it as an availability gate
+    hass.data.setdefault(DOMAIN, {})[config_entry.entry_id] = coordinator
+    
     # Create single current sensor entity
     sensors = [APCPDUCurrentSensor(coordinator, device_info)]
     
@@ -70,6 +73,8 @@ class APCPDUCoordinator(DataUpdateCoordinator):
         self.community = community
         self.current_oid = current_oid
         self.current_divisor = current_divisor
+        # Tracks whether the PDU is reachable; switches check this before polling
+        self.device_available = False
         
     async def _async_update_data(self):
         """Fetch data from APC PDU."""
@@ -85,14 +90,17 @@ class APCPDUCoordinator(DataUpdateCoordinator):
                 # Convert from deciamps to amps (typical APC PDU format)
                 data["total_current"] = current_value / self.current_divisor
                 _LOGGER.debug("PDU total current: %.1f A", data["total_current"])
+                self.device_available = True
             else:
                 _LOGGER.warning("Failed to read total current from PDU")
                 data["total_current"] = None
+                self.device_available = False
                     
             return data
             
         except Exception as err:
             _LOGGER.exception("Error communicating with APC PDU at %s", self.host)
+            self.device_available = False
             raise UpdateFailed(f"Error communicating with APC PDU: {err}")
 
 

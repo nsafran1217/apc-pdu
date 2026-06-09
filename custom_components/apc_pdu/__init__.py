@@ -36,6 +36,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     
     try:
         await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
         return True
     except Exception as e:
         _LOGGER.exception("Failed to unload APC PDU entry: %s", e)
